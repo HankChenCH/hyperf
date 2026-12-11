@@ -204,6 +204,16 @@ class GrpcClient
         return isset($this->recvChannelMap[$streamId]);
     }
 
+    /**
+     * Whether the connection is inside the death-to-rebuilt window:
+     * declared dead by the keepalive liveness check with its rebuild not
+     * finished yet.
+     */
+    public function isRebuilding(): bool
+    {
+        return $this->rebuilding;
+    }
+
     public function isRunning(): bool
     {
         return $this->recvCoroutineId > 0 && ($this->sendYield === false || $this->sendCoroutineId > 0);
