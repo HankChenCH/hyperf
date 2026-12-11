@@ -16,7 +16,6 @@ use Google\Protobuf\Internal\Message;
 use Hyperf\Context\ApplicationContext;
 use Hyperf\Context\Context;
 use Hyperf\Coroutine\Channel\Pool as ChannelPool;
-use Hyperf\Coroutine\Locker;
 use Hyperf\Grpc\StatusCode;
 use Hyperf\GrpcClient\Exception\GrpcClientException;
 use InvalidArgumentException;
@@ -40,9 +39,14 @@ class BaseClient
 
     private int $clientCount = 1;
 
+    private float $lockWaitTimeout;
+
     public function __construct(private string $hostname, private array $options = [])
     {
         $this->clientCount = max(1, (int) ($this->options['client_count'] ?? 0));
+        // Fail fast on a malformed lock wait budget before any coroutine
+        // enters the contention paths.
+        $this->lockWaitTimeout = $this->lockWaitTimeout();
     }
 
     public function __destruct()
@@ -195,19 +199,27 @@ class BaseClient
 
         $lockKey = sprintf('%s:start:%d', spl_object_hash($this), $key);
 
-        if (Locker::lock($lockKey)) {
-            try {
-                $client->start(); // May throw exception
-            } catch (Throwable $e) {
-                $message = sprintf(
-                    'Grpc client start failed with error code %d when connect to %s',
-                    $client->getErrCode(),
-                    $this->hostname
-                );
-                throw new GrpcClientException($message, StatusCode::INTERNAL, $e);
-            } finally {
-                Locker::unlock($lockKey);
-            }
+        $lock = TimeoutLocker::lock($lockKey, $this->lockWaitTimeout);
+        if ($lock === null) {
+            throw new GrpcClientException(sprintf(
+                'Timed out after %.3fs waiting for the start lock of %s (connection slot %d); the lock holder coroutine is presumed dead, retrying may succeed',
+                $this->lockWaitTimeout,
+                $this->hostname,
+                $key
+            ), StatusCode::INTERNAL);
+        }
+
+        try {
+            $client->start(); // May throw exception
+        } catch (Throwable $e) {
+            $message = sprintf(
+                'Grpc client start failed with error code %d when connect to %s',
+                $client->getErrCode(),
+                $this->hostname
+            );
+            throw new GrpcClientException($message, StatusCode::INTERNAL, $e);
+        } finally {
+            TimeoutLocker::unlock($lockKey, $lock);
         }
 
         return $client;
@@ -215,9 +227,22 @@ class BaseClient
 
     private function init()
     {
+        // Bounded-wait contention lock: a holder that dies without unlocking
+        // (kill skips finally) leaves the lock orphaned — TimeoutLocker wakes
+        // the contender with a timeout instead of parking it forever on a
+        // channel that will never close.
         $lockKey = sprintf('%s:init', spl_object_hash($this));
 
-        if (Locker::lock($lockKey)) {
+        if (! $this->initialized) {
+            $lock = TimeoutLocker::lock($lockKey, $this->lockWaitTimeout);
+            if ($lock === null) {
+                throw new GrpcClientException(sprintf(
+                    'Timed out after %.3fs waiting for the init lock of %s; the lock holder coroutine is presumed dead, retrying may succeed',
+                    $this->lockWaitTimeout,
+                    $this->hostname
+                ), StatusCode::INTERNAL);
+            }
+
             try {
                 if ($this->initialized) {
                     return;
@@ -239,9 +264,34 @@ class BaseClient
 
                 $this->initialized = true;
             } finally {
-                Locker::unlock($lockKey);
+                TimeoutLocker::unlock($lockKey, $lock);
             }
         }
+    }
+
+    /**
+     * Bounded wait for the init/start contention locks, in seconds.
+     * Generous by default so no legitimate holder — an in-memory init or a
+     * bounded connect at worst — can trip it; only a holder that stopped
+     * progressing does. Validated loudly: a silently-cast zero would turn
+     * every contended lock into an instant failure.
+     */
+    private function lockWaitTimeout(): float
+    {
+        $timeout = $this->options['lock_wait_timeout'] ?? 30.0;
+        if (! is_int($timeout) && ! is_float($timeout)) {
+            throw new InvalidArgumentException(sprintf(
+                'Option lock_wait_timeout must be a number, got %s',
+                var_export($timeout, true)
+            ));
+        }
+        if ($timeout <= 0) {
+            throw new InvalidArgumentException(sprintf(
+                'Option lock_wait_timeout must be a positive number, got %s',
+                var_export($timeout, true)
+            ));
+        }
+        return (float) $timeout;
     }
 
     private function buildRequest(string $method, Message $argument, array $options): Request
