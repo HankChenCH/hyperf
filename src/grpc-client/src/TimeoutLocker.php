@@ -23,7 +23,7 @@ use Hyperf\Engine\Channel;
  * timeout presumes exactly that: the orphaned entry is taken over — the
  * registry slot is cleared and the dead channel closed, waking any further
  * contenders to race for a fresh lock — and the timed-out caller receives
- * false so it can fail with a clear error and retry successfully.
+ * null so it can fail with a clear error and retry successfully.
  *
  * Takeover only ever claims a channel the caller itself has waited on to
  * the end of its budget (the presumed-dead holder's); a budget that
@@ -43,17 +43,20 @@ final class TimeoutLocker
 
     /**
      * Attempts to acquire the named lock, waiting at most $timeout seconds
-     * while a holder is present. Returns false once the wait expires (the
-     * holder is presumed dead; the next attempt starts from a fresh lock).
+     * while a holder is present. Returns the owned lock entry — the only
+     * token unlock() accepts for the key — or null once the wait expires
+     * (the holder is presumed dead; the next attempt starts from a fresh
+     * lock).
      */
-    public static function lock(string $key, float $timeout): bool
+    public static function lock(string $key, float $timeout): ?Channel
     {
         $deadline = microtime(true) + $timeout;
         while (true) {
             $channel = self::$channels[$key] ?? null;
             if (! $channel instanceof Channel) {
-                self::$channels[$key] = new Channel(1);
-                return true;
+                $owned = new Channel(1);
+                self::$channels[$key] = $owned;
+                return $owned;
             }
             $remaining = $deadline - microtime(true);
             if ($remaining <= 0) {
@@ -63,35 +66,45 @@ final class TimeoutLocker
                 // branch) — and takeover is reserved for channels this
                 // caller has actually waited out (isTimeout below), never
                 // for a lock it merely observed.
-                return false;
+                return null;
             }
             $channel->pop($remaining);
             if ($channel->isTimeout()) {
                 self::takeOver($key, $channel);
-                return false;
+                return null;
             }
             // The holder unlocked (channel closed): race for the fresh lock
             // like any other contender — no error, this is the normal path.
         }
     }
 
-    public static function unlock(string $key): void
+    /**
+     * Releases the lock only if $owned is still the entry registered for
+     * the key. A stale token — a holder whose entry was taken over by a
+     * contender after it waited out its budget — releases nothing: the slot
+     * now belongs to a successor's fresh channel, and closing it would let
+     * a further contender acquire a lock that successor still holds.
+     */
+    public static function unlock(string $key, ?Channel $owned): void
     {
-        if (isset(self::$channels[$key])) {
-            $channel = self::$channels[$key];
+        if ($owned instanceof Channel && self::$channels[$key] === $owned) {
             self::$channels[$key] = null;
-            $channel->close();
+            $owned->close();
         }
     }
 
     /**
      * Breaks an orphaned lock open: the registry slot is released first (a
      * contender waking from the close must not see a stale entry), then the
-     * channel is closed to wake whoever is still parked on it.
+     * channel is closed to wake whoever is still parked on it. The identity
+     * guard keeps a contender whose wait timed out in the same instant as
+     * another's takeover from clearing a successor's fresh entry.
      */
     private static function takeOver(string $key, Channel $channel): void
     {
-        self::$channels[$key] = null;
-        $channel->close();
+        if (self::$channels[$key] === $channel) {
+            self::$channels[$key] = null;
+            $channel->close();
+        }
     }
 }

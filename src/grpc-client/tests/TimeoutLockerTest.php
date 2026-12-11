@@ -55,10 +55,11 @@ class TimeoutLockerTest extends TestCase
         $hAcquired = new Channel(1);
         $hold = new Channel(1);
         $this->spawn(function () use ($hAcquired, $hold) {
-            $this->assertTrue(TimeoutLocker::lock('lwt:live-guard', 5.0));
+            $hToken = TimeoutLocker::lock('lwt:live-guard', 5.0);
+            $this->assertInstanceOf(Channel::class, $hToken, 'holder must acquire');
             $hAcquired->push(true);
             $hold->pop(-1);
-            TimeoutLocker::unlock('lwt:live-guard');
+            TimeoutLocker::unlock('lwt:live-guard', $hToken);
         });
         $this->assertTrue($hAcquired->pop(2.0), 'holder must acquire first');
 
@@ -78,7 +79,7 @@ class TimeoutLockerTest extends TestCase
                     // hold CPU without yielding
                 }
                 $firstHold->pop(-1); // the clean winner holds while asserted on
-                TimeoutLocker::unlock('lwt:live-guard');
+                TimeoutLocker::unlock('lwt:live-guard', $acquired);
             }
         };
         $this->spawn(fn () => $contender($w1Done));
@@ -112,9 +113,9 @@ class TimeoutLockerTest extends TestCase
         $firstHold->push(true);
         $w3 = $w3AcquiredAt->pop(2.0);
         $this->assertIsArray($w3, 'the fresh contender must acquire after the release');
-        $this->assertTrue($w3['acquired']);
+        $this->assertInstanceOf(Channel::class, $w3['acquired']);
         $this->assertGreaterThanOrEqual($releasedAt, $w3['at'], 'the fresh contender may only acquire after the release');
-        TimeoutLocker::unlock('lwt:live-guard');
+        TimeoutLocker::unlock('lwt:live-guard', $w3['acquired']);
     }
 
     public function testTwoContendersOnOneOrphanRecoverWithASingleCleanHolder()
@@ -123,10 +124,11 @@ class TimeoutLockerTest extends TestCase
         $hAcquired = new Channel(1);
         $hPark = new Channel(1);
         $this->spawn(function () use ($hAcquired, $hPark) {
-            $this->assertTrue(TimeoutLocker::lock('lwt:orphan', 5.0));
+            $hToken = TimeoutLocker::lock('lwt:orphan', 5.0);
+            $this->assertInstanceOf(Channel::class, $hToken, 'holder must acquire');
             $hAcquired->push(true);
             $hPark->pop(-1);
-            TimeoutLocker::unlock('lwt:orphan');
+            TimeoutLocker::unlock('lwt:orphan', $hToken);
         });
         $this->assertTrue($hAcquired->pop(2.0), 'holder must acquire first');
 
@@ -146,10 +148,72 @@ class TimeoutLockerTest extends TestCase
         $r1 = $w1Done->pop(2.0);
         $r2 = $w2Done->pop(2.0);
         $this->assertIsArray($r1, 'W1 must finish');
-        $this->assertFalse($r1['acquired'], 'the first contender must surface the timeout (false at the primitive)');
+        $this->assertNull($r1['acquired'], 'the first contender must surface the timeout (null at the primitive)');
         $this->assertIsArray($r2, 'W2 must finish');
-        $this->assertTrue($r2['acquired'], 'the woken contender must re-race and acquire the fresh lock');
-        TimeoutLocker::unlock('lwt:orphan');
+        $this->assertInstanceOf(Channel::class, $r2['acquired'], 'the woken contender must re-race and acquire the fresh lock');
+        TimeoutLocker::unlock('lwt:orphan', $r2['acquired']);
+    }
+
+    public function testTakenOverHoldersLateUnlockCannotDisturbItsSuccessor()
+    {
+        // H holds the lock, parked in its critical section long enough for
+        // a contender to wait its budget out.
+        $hAcquired = new Channel(1);
+        $hPark = new Channel(1);
+        $this->spawn(function () use ($hAcquired, $hPark) {
+            $hToken = TimeoutLocker::lock('lwt:late-unlock', 5.0);
+            $this->assertInstanceOf(Channel::class, $hToken, 'holder must acquire');
+            $hAcquired->push(true);
+            $hPark->pop(-1);
+            // The LATE unlock: by now this holder's entry was taken over
+            // and a successor holds a fresh channel. A stale token must
+            // release nothing.
+            TimeoutLocker::unlock('lwt:late-unlock', $hToken);
+        });
+        $this->assertTrue($hAcquired->pop(2.0), 'holder must acquire first');
+
+        // W1's tiny budget expires: it waits the holder's channel out and
+        // takes the orphan over.
+        $w1Done = new Channel(1);
+        $this->spawn(function () use ($w1Done) {
+            $w1Done->push(TimeoutLocker::lock('lwt:late-unlock', 0.1));
+        });
+        $this->assertNull($w1Done->pop(2.0), 'the contender must surface the takeover timeout (null at the primitive)');
+
+        // W2 acquires the fresh lock as the successor and parks in its
+        // critical section.
+        $w2Acquired = new Channel(1);
+        $w2Hold = new Channel(1);
+        $this->spawn(function () use ($w2Acquired, $w2Hold) {
+            $token = TimeoutLocker::lock('lwt:late-unlock', 5.0);
+            $w2Acquired->push($token);
+            $w2Hold->pop(-1);
+            TimeoutLocker::unlock('lwt:late-unlock', $token);
+        });
+        $w2Token = $w2Acquired->pop(2.0);
+        $this->assertInstanceOf(Channel::class, $w2Token, 'the successor must acquire the fresh lock');
+
+        // The taken-over holder resumes and runs its late unlock with the
+        // stale token.
+        $hPark->push(true);
+        SwooleCoroutine::sleep(0.05); // let the late unlock run
+
+        // While the successor still holds, a fresh contender must NOT
+        // acquire: an acquisition here means the stale unlock opened the
+        // successor's live lock and two coroutines could hold at once.
+        $w3Done = new Channel(1);
+        $this->spawn(function () use ($w3Done) {
+            $w3Done->push(TimeoutLocker::lock('lwt:late-unlock', 1.0));
+        });
+        SwooleCoroutine::sleep(0.1);
+        $this->assertFalse($w3Done->pop(0.01), 'no contender may acquire while the successor still holds');
+
+        // Release the successor: the fresh contender acquires only after
+        // that, from a still-intact lock.
+        $w2Hold->push(true);
+        $w3Token = $w3Done->pop(2.0);
+        $this->assertInstanceOf(Channel::class, $w3Token, 'the fresh contender must acquire after the successor releases');
+        TimeoutLocker::unlock('lwt:late-unlock', $w3Token);
     }
 
     private function spawn(callable $body): void

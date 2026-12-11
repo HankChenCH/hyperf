@@ -198,7 +198,8 @@ class BaseClient
         $lockKey = sprintf('%s:start:%d', spl_object_hash($this), $key);
         $lockWaitTimeout = $this->lockWaitTimeout();
 
-        if (! TimeoutLocker::lock($lockKey, $lockWaitTimeout)) {
+        $lock = TimeoutLocker::lock($lockKey, $lockWaitTimeout);
+        if ($lock === null) {
             throw new GrpcClientException(sprintf(
                 'Timed out after %.3fs waiting for the start lock of %s (connection slot %d); the lock holder coroutine is presumed dead, retrying may succeed',
                 $lockWaitTimeout,
@@ -217,7 +218,7 @@ class BaseClient
             );
             throw new GrpcClientException($message, StatusCode::INTERNAL, $e);
         } finally {
-            TimeoutLocker::unlock($lockKey);
+            TimeoutLocker::unlock($lockKey, $lock);
         }
 
         return $client;
@@ -233,7 +234,8 @@ class BaseClient
         $lockWaitTimeout = $this->lockWaitTimeout();
 
         while (! $this->initialized) {
-            if (! TimeoutLocker::lock($lockKey, $lockWaitTimeout)) {
+            $lock = TimeoutLocker::lock($lockKey, $lockWaitTimeout);
+            if ($lock === null) {
                 throw new GrpcClientException(sprintf(
                     'Timed out after %.3fs waiting for the init lock of %s; the lock holder coroutine is presumed dead, retrying may succeed',
                     $lockWaitTimeout,
@@ -262,7 +264,7 @@ class BaseClient
 
                 $this->initialized = true;
             } finally {
-                TimeoutLocker::unlock($lockKey);
+                TimeoutLocker::unlock($lockKey, $lock);
             }
         }
     }
