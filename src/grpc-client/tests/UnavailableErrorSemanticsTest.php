@@ -128,6 +128,50 @@ class UnavailableErrorSemanticsTest extends TestCase
         $this->assertFalse($response->pipeline, 'the stream must end cleanly');
     }
 
+    /**
+     * A new request issued while the connection is mid-rebuild must fail
+     * immediately with UNAVAILABLE at the client entry — no queueing
+     * behind the rebuild (aligned with grpc-go TRANSIENT_FAILURE) — and
+     * the error message must say the connection is rebuilding.
+     */
+    public function testNewRequestDuringRebuildWindowFailsImmediatelyWithUnavailable()
+    {
+        $this->getContainer();
+        $client = new HiClient('127.0.0.1:' . self::MOCK_PORT, [
+            'retry_attempts' => 0,
+            'timeout' => 0.5,
+            'keepalive_enabled' => true,
+            'keepalive_interval' => 10,
+            'keepalive_confirm_timeout' => 2,
+            'keepalive_rebuild_initial_backoff' => 0.1,
+            'keepalive_rebuild_max_backoff' => 0.3,
+            'keepalive_rebuild_jitter' => 0,
+        ]);
+
+        [$reply, $status] = $client->sayHello()->wait();
+        $this->assertSame(0, $status->code);
+
+        // Hostile server: instant death (FIN) and a refused port
+        // afterwards, so the rebuild loop keeps spinning — the whole
+        // accept stream is one long rebuild window.
+        self::$server->refuse();
+        $this->waitForAcceptCount(3, 15.0);
+
+        $startedAt = microtime(true);
+        try {
+            $client->sayHello()->wait();
+            $this->fail('a request inside the rebuild window must be rejected immediately');
+        } catch (GrpcClientException $exception) {
+            $this->assertSame(StatusCode::UNAVAILABLE, $exception->getCode(), 'the rebuild-window reject must carry code 14, got ' . $exception->getCode());
+            $this->assertStringContainsString('rebuilding', $exception->getMessage(), 'the reject must say the connection is rebuilding');
+            $this->assertLessThan(0.5, microtime(true) - $startedAt, sprintf('the reject must be immediate, took %.2fs', microtime(true) - $startedAt));
+        }
+
+        // The rebuild lands once the server recovers: new requests flow again.
+        self::$server->serveAll();
+        $this->pollUntilOk($client, 10.0, 'the request after the recovered server');
+    }
+
     protected function waitForAcceptCount(int $count, float $deadlineSeconds): void
     {
         $deadline = microtime(true) + $deadlineSeconds;
