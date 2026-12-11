@@ -35,4 +35,12 @@ class HiClient extends BaseClient
             [UserReply::class, 'decode']
         );
     }
+
+    public function sayHelloStream()
+    {
+        return $this->_serverStreamRequest(
+            '/grpc.hi/sayHelloStream',
+            [UserReply::class, 'decode']
+        );
+    }
 }
