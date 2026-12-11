@@ -31,8 +31,7 @@ use Hyperf\Engine\Channel;
  * untouched. The presumption still cuts both ways: a budget shorter than a
  * legitimately slow holder's critical section means that waited-out
  * channel gets claimed while its holder progresses — the accepted
- * degradation of a bounded-wait lock. The budgets used by BaseClient are
- * therefore generous by default (lock_wait_timeout, 30s).
+ * degradation of a bounded-wait lock.
  */
 final class TimeoutLocker
 {

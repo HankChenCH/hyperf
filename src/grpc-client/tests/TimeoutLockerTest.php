@@ -40,12 +40,20 @@ class TimeoutLockerTest extends TestCase
 {
     private array $coroutines = [];
 
+    /**
+     * One result channel per spawned scenario coroutine: a failure thrown
+     * inside a coroutine dies with it, so it is carried here and rethrown
+     * on the main coroutine where the runner can see it.
+     */
+    private array $spawnResults = [];
+
     protected function tearDown(): void
     {
         foreach ($this->coroutines as $cid) {
             SwooleCoroutine::cancel($cid);
         }
         $this->coroutines = [];
+        $this->spawnResults = [];
         parent::tearDown();
     }
 
@@ -116,6 +124,7 @@ class TimeoutLockerTest extends TestCase
         $this->assertInstanceOf(Channel::class, $w3['acquired']);
         $this->assertGreaterThanOrEqual($releasedAt, $w3['at'], 'the fresh contender may only acquire after the release');
         TimeoutLocker::unlock('lwt:live-guard', $w3['acquired']);
+        $this->rethrowScenarioFailures();
     }
 
     public function testTwoContendersOnOneOrphanRecoverWithASingleCleanHolder()
@@ -152,6 +161,7 @@ class TimeoutLockerTest extends TestCase
         $this->assertIsArray($r2, 'W2 must finish');
         $this->assertInstanceOf(Channel::class, $r2['acquired'], 'the woken contender must re-race and acquire the fresh lock');
         TimeoutLocker::unlock('lwt:orphan', $r2['acquired']);
+        $this->rethrowScenarioFailures();
     }
 
     public function testTakenOverHoldersLateUnlockCannotDisturbItsSuccessor()
@@ -214,18 +224,39 @@ class TimeoutLockerTest extends TestCase
         $w3Token = $w3Done->pop(2.0);
         $this->assertInstanceOf(Channel::class, $w3Token, 'the fresh contender must acquire after the successor releases');
         TimeoutLocker::unlock('lwt:late-unlock', $w3Token);
+        $this->rethrowScenarioFailures();
     }
 
     private function spawn(callable $body): void
     {
-        $cid = Coroutine::create(function () use ($body) {
+        $result = new Channel(1);
+        $cid = Coroutine::create(function () use ($body, $result) {
             try {
                 $body();
+                $result->push(null);
             } catch (Throwable $exception) {
-                $this->fail(sprintf('scenario coroutine failed: %s', $exception->getMessage()));
+                $result->push($exception);
             }
         });
         $this->assertGreaterThan(0, $cid, 'the scenario coroutine must have started');
         $this->coroutines[] = $cid;
+        $this->spawnResults[] = $result;
+    }
+
+    /**
+     * Rethrows a failure captured from a scenario coroutine: an assertion
+     * failing inside a coroutine dies with it, so the failure travels to
+     * the main coroutine through the spawn's result channel. Bounded pops
+     * only — a coroutine that has not finished within the bound is left to
+     * tearDown's cancel.
+     */
+    private function rethrowScenarioFailures(): void
+    {
+        foreach ($this->spawnResults as $result) {
+            $outcome = $result->pop(0.1);
+            if ($outcome instanceof Throwable) {
+                throw $outcome;
+            }
+        }
     }
 }

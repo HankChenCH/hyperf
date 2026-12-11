@@ -240,10 +240,12 @@ class LockWaitTimeoutTest extends TestCase
         $this->assertSame('error', $result[0], sprintf('a contender after a dead holder must fail with a clear error, got %s', $result[0]));
         $this->assertInstanceOf(GrpcClientException::class, $result[1]);
         $message = $result[1]->getMessage();
-        // The error must be identifiable: which lock, which client, how long.
+        // The error must be identifiable: which lock, which client, how
+        // long, and why it is retryable (the dead-holder presumption).
         $this->assertStringContainsString('Timed out', $message);
         $this->assertStringContainsString($whichLock, $message);
         $this->assertStringContainsString($hostname, $message);
+        $this->assertStringContainsString('presumed dead', $message);
         $this->assertStringContainsString('0.100s', $message, 'the waited duration must be part of the error');
     }
 
@@ -254,7 +256,7 @@ class LockWaitTimeoutTest extends TestCase
      * instance is kept referenced for the whole process (see
      * $clientsKeptAlive).
      */
-    private function makeClient(bool $parkInStart, string $hostname, float|int|string $lockWaitTimeout = self::LOCK_WAIT_TIMEOUT, ?Channel $entered = null): HiClient
+    private function makeClient(bool $parkInStart, string $hostname, float|int $lockWaitTimeout = self::LOCK_WAIT_TIMEOUT, ?Channel $entered = null): HiClient
     {
         $client = new HiClient($hostname, [
             'client' => new ParkableGrpcClient($entered ?? new Channel(8), $parkInStart),

@@ -39,12 +39,14 @@ class BaseClient
 
     private int $clientCount = 1;
 
+    private float $lockWaitTimeout;
+
     public function __construct(private string $hostname, private array $options = [])
     {
         $this->clientCount = max(1, (int) ($this->options['client_count'] ?? 0));
         // Fail fast on a malformed lock wait budget before any coroutine
         // enters the contention paths.
-        $this->lockWaitTimeout();
+        $this->lockWaitTimeout = $this->lockWaitTimeout();
     }
 
     public function __destruct()
@@ -196,13 +198,12 @@ class BaseClient
         }
 
         $lockKey = sprintf('%s:start:%d', spl_object_hash($this), $key);
-        $lockWaitTimeout = $this->lockWaitTimeout();
 
-        $lock = TimeoutLocker::lock($lockKey, $lockWaitTimeout);
+        $lock = TimeoutLocker::lock($lockKey, $this->lockWaitTimeout);
         if ($lock === null) {
             throw new GrpcClientException(sprintf(
                 'Timed out after %.3fs waiting for the start lock of %s (connection slot %d); the lock holder coroutine is presumed dead, retrying may succeed',
-                $lockWaitTimeout,
+                $this->lockWaitTimeout,
                 $this->hostname,
                 $key
             ), StatusCode::INTERNAL);
@@ -231,14 +232,13 @@ class BaseClient
         // the contender with a timeout instead of parking it forever on a
         // channel that will never close.
         $lockKey = sprintf('%s:init', spl_object_hash($this));
-        $lockWaitTimeout = $this->lockWaitTimeout();
 
-        while (! $this->initialized) {
-            $lock = TimeoutLocker::lock($lockKey, $lockWaitTimeout);
+        if (! $this->initialized) {
+            $lock = TimeoutLocker::lock($lockKey, $this->lockWaitTimeout);
             if ($lock === null) {
                 throw new GrpcClientException(sprintf(
                     'Timed out after %.3fs waiting for the init lock of %s; the lock holder coroutine is presumed dead, retrying may succeed',
-                    $lockWaitTimeout,
+                    $this->lockWaitTimeout,
                     $this->hostname
                 ), StatusCode::INTERNAL);
             }
