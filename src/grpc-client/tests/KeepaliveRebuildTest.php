@@ -31,10 +31,10 @@ use Swoole\Coroutine\System;
 
 /**
  * Keepalive liveness detection and automatic rebuild for half-open
- * connections. The wire-level half-open simulation follows the test
- * decision: the raw HTTP/2 mock server accepts the connection and then
- * stays silent (never RST/FIN); liveness = no read activity within the
- * confirmation window after a PING.
+ * connections. The wire-level half-open simulation: the raw HTTP/2 mock
+ * server accepts the connection and then stays silent (no response, never
+ * RST/FIN); liveness = no read activity within the confirmation window
+ * after a PING.
  *
  * @internal
  * @coversNothing
@@ -180,7 +180,9 @@ class KeepaliveRebuildTest extends TestCase
         // Death is declared once the silence interval plus the confirmation
         // window have elapsed; the rebuild then lets fresh requests through
         // with zero caller-side compensation. Polling only rides out the
-        // rebuild window — failures inside it are the documented fail-fast.
+        // rebuild window; a request issued inside it fails immediately
+        // through the existing send/recv error paths instead of waiting
+        // for the rebuild.
         $this->pollUntilOk($client, 20.0, 'the request after automatic rebuild');
 
         $this->assertSame(2, self::$server->connectionCount(), 'exactly one rebuild connection expected');
@@ -466,9 +468,9 @@ class KeepaliveRebuildTest extends TestCase
     }
 
     /**
-     * Waits until the callable reports success, polling to ride out the
-     * rebuild window; failures inside the window are the documented
-     * fail-fast behavior, not test failures.
+     * Waits until a request succeeds, polling to ride out the rebuild
+     * window; a failure issued inside the window ends immediately through
+     * the existing error paths, which the poll treats as retryable.
      */
     protected function pollUntilOk(HiClient $client, float $deadlineSeconds, string $what): void
     {

@@ -27,9 +27,8 @@ class GrpcClient
     public const GRPC_DEFAULT_TIMEOUT = 3.0;
 
     /**
-     * Probe interval floor in seconds. Matches the official client's Time
-     * clamping: a shorter interval would turn keepalive probing into a
-     * request flood.
+     * Probe interval floor: a shorter interval would turn keepalive
+     * probing into a request flood.
      */
     public const MIN_KEEPALIVE_INTERVAL = 10;
 
@@ -64,11 +63,6 @@ class GrpcClient
 
     private bool $keepalivePermitWithoutStream = false;
 
-    /**
-     * Rebuild policy: waits grow from the initial backoff by the multiplier,
-     * capped at the maximum, each randomized by the jitter ratio; a
-     * connection attempt itself is bounded by its own connect timeout.
-     */
     private float $rebuildInitialBackoff = 1.0;
 
     private float $rebuildMultiplier = 1.6;
@@ -290,8 +284,10 @@ class GrpcClient
                 return false;
             }
             if ($response instanceof UnavailableNotice) {
-                // The liveness-death teardown already released the channel;
-                // the notice itself is the terminal delivery.
+                // The death teardown already released the channel; the
+                // notice itself is the terminal delivery, surfacing an
+                // in-flight unary call as grpc-status 14 through the
+                // normal status path.
                 unset($this->recvChannelMap[$streamId]);
                 return $response;
             }
@@ -353,11 +349,9 @@ class GrpcClient
     }
 
     /**
-     * Parses the keepalive options into instance state. Unset options keep
-     * their defaults (keepalive off = zero behavior change); unknown keys
-     * keep flowing through to the underlying client untouched. Malformed
-     * values fail here with the option name and value in the message — a bad
-     * number must never silently poison the background probe/rebuild loops.
+     * Parses the keepalive options; unset options keep their defaults
+     * (keepalive off = zero behavior change) and malformed values fail
+     * loudly here.
      */
     private function loadKeepaliveOptions(): void
     {
@@ -394,10 +388,6 @@ class GrpcClient
         $this->rebuildConnectTimeout = $this->requirePositiveNumber('keepalive_rebuild_connect_timeout', 20.0);
     }
 
-    /**
-     * Reads a positive numeric option (seconds / ratio), failing with the
-     * option name and offending value in the message.
-     */
     private function requirePositiveNumber(string $option, float $default): float
     {
         $value = $this->options[$option] ?? $default;
@@ -598,8 +588,8 @@ class GrpcClient
             $httpClient->set($this->options);
             return $httpClient;
         }
-        // Rebuild attempts are bounded by their own connect timeout; a
-        // caller-provided connect_timeout key keeps precedence.
+        // The caller-provided connect_timeout key keeps precedence over the
+        // rebuild bound.
         $httpClient->set(['connect_timeout' => $connectTimeout] + $this->options);
         return $httpClient;
     }
@@ -630,15 +620,9 @@ class GrpcClient
     }
 
     /**
-     * Reconnects with the backoff model: each attempt is preceded by a wait
-     * that grows from the initial backoff by the multiplier, capped at the
-     * maximum, randomized by the jitter; the attempt itself is bounded by
-     * the rebuild connect timeout. The failure counter is local to one death
-     * episode, so a successful rebuild makes the next one start at the
-     * initial backoff again. Returns false when a close was requested
-     * meanwhile — the caller must abandon the loop. The close check is
-     * flag-based, so a close() landing while disconnected (this very
-     * window) is honored too.
+     * Reconnects with the backoff model, returning false when a close was
+     * requested — the check is flag-based, so a close() landing while
+     * disconnected (this very window) is honored too.
      */
     private function rebuildConnection(): bool
     {
@@ -656,10 +640,6 @@ class GrpcClient
         return false;
     }
 
-    /**
-     * Wait before the given 1-based rebuild attempt: initial ×
-     * multiplier^(n-1), capped at the max, randomized within ±jitter.
-     */
     private function rebuildDelay(int $attempt): float
     {
         $delay = min($this->rebuildInitialBackoff * ($this->rebuildMultiplier ** ($attempt - 1)), $this->rebuildMaxBackoff);

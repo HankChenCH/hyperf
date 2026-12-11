@@ -255,6 +255,7 @@ class Http2MockServer
         $this->goawayAfterResponseForNew = false;
 
         if (! $this->readPreface($connection)) {
+            $connection->close();
             $this->forget($id);
             return;
         }
