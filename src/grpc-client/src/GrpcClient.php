@@ -200,28 +200,6 @@ class GrpcClient
         return $shouldKill;
     }
 
-    /**
-     * Terminates every in-flight stream and recycles the channels. Close
-     * flows negate pending pops with -1 (the existing 'No response' /
-     * disconnect-exception semantics); the keepalive death teardown passes
-     * true so pending pops end with the UNAVAILABLE notice instead.
-     */
-    private function clearRecvChannels(bool $withUnavailableNotice = false): void
-    {
-        if (empty($this->recvChannelMap)) {
-            return;
-        }
-        foreach ($this->recvChannelMap as $channel) {
-            // If this channel has pending pop, we should push a terminal to negate the pop.
-            // Otherwise we should release it directly.
-            while ($channel->stats()['consumer_num'] !== 0) {
-                $channel->push($withUnavailableNotice ? new UnavailableNotice() : -1);
-            }
-            $this->channelPool->release($channel);
-        }
-        $this->recvChannelMap = [];
-    }
-
     public function isConnected(): bool
     {
         return (bool) $this->httpClient?->connected;
@@ -347,6 +325,33 @@ class GrpcClient
         return (int) ceil($this->keepaliveInterval);
     }
 
+    public function ping(): bool
+    {
+        return $this->getHttpClient()->ping();
+    }
+
+    /**
+     * Terminates every in-flight stream and recycles the channels. Close
+     * flows negate pending pops with -1 (the existing 'No response' /
+     * disconnect-exception semantics); the keepalive death teardown passes
+     * true so pending pops end with the UNAVAILABLE notice instead.
+     */
+    private function clearRecvChannels(bool $withUnavailableNotice = false): void
+    {
+        if (empty($this->recvChannelMap)) {
+            return;
+        }
+        foreach ($this->recvChannelMap as $channel) {
+            // If this channel has pending pop, we should push a terminal to negate the pop.
+            // Otherwise we should release it directly.
+            while ($channel->stats()['consumer_num'] !== 0) {
+                $channel->push($withUnavailableNotice ? new UnavailableNotice() : -1);
+            }
+            $this->channelPool->release($channel);
+        }
+        $this->recvChannelMap = [];
+    }
+
     /**
      * Parses the keepalive options into instance state. Unset options keep
      * their defaults (keepalive off = zero behavior change); unknown keys
@@ -411,11 +416,6 @@ class GrpcClient
             ));
         }
         return (float) $value;
-    }
-
-    public function ping(): bool
-    {
-        return $this->getHttpClient()->ping();
     }
 
     /**

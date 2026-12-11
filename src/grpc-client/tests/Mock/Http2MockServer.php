@@ -15,6 +15,7 @@ namespace HyperfTest\GrpcClient\Mock;
 use Grpc\UserReply;
 use Hyperf\Coroutine\Coroutine;
 use Hyperf\Grpc\Parser;
+use RuntimeException;
 use Swoole\Coroutine\Socket;
 
 /**
@@ -47,7 +48,7 @@ class Http2MockServer
 
     private const PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
-    private const ENHANCE_YOUR_CALM = 0x0b;
+    private const ENHANCE_YOUR_CALM = 0x0B;
 
     private ?Socket $listener = null;
 
@@ -98,7 +99,7 @@ class Http2MockServer
         $listener->setOption(SOL_SOCKET, SO_REUSEADDR, true);
         if (! $listener->bind($this->host, $this->port) || ! $listener->listen(64)) {
             $listener->close();
-            throw new \RuntimeException(sprintf('Http2MockServer failed to listen on %s:%d', $this->host, $this->port));
+            throw new RuntimeException(sprintf('Http2MockServer failed to listen on %s:%d', $this->host, $this->port));
         }
         $this->listener = $listener;
         Coroutine::create(function () use ($listener) {
@@ -203,16 +204,6 @@ class Http2MockServer
         return $this->pingTimesOf($connectionId);
     }
 
-    /**
-     * @return float[]
-     */
-    private function pingTimesOf(?int $connectionId): array
-    {
-        return $connectionId === null
-            ? array_merge(...array_values($this->pingTimes ?: [[]]))
-            : ($this->pingTimes[$connectionId] ?? []);
-    }
-
     public function resetStats(): void
     {
         $this->acceptTimes = [];
@@ -233,6 +224,16 @@ class Http2MockServer
             $connection->close();
         }
         $this->connections = [];
+    }
+
+    /**
+     * @return float[]
+     */
+    private function pingTimesOf(?int $connectionId): array
+    {
+        return $connectionId === null
+            ? array_merge(...array_values($this->pingTimes ?: [[]]))
+            : ($this->pingTimes[$connectionId] ?? []);
     }
 
     private function handle(Socket $connection): void
@@ -267,7 +268,7 @@ class Http2MockServer
                 $length = unpack('N', "\0" . substr($buffer, 0, 3))[1];
                 $type = ord($buffer[3]);
                 $flags = ord($buffer[4]);
-                $streamId = unpack('N', substr($buffer, 5, 4))[1] & 0x7fffffff;
+                $streamId = unpack('N', substr($buffer, 5, 4))[1] & 0x7FFFFFFF;
                 if (strlen($buffer) < 9 + $length) {
                     break;
                 }
