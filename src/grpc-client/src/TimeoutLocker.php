@@ -50,9 +50,9 @@ final class TimeoutLocker
     {
         $deadline = microtime(true) + $timeout;
         while (true) {
-            $channel = static::$channels[$key] ?? null;
+            $channel = self::$channels[$key] ?? null;
             if (! $channel instanceof Channel) {
-                static::$channels[$key] = new Channel(1);
+                self::$channels[$key] = new Channel(1);
                 return true;
             }
             $remaining = $deadline - microtime(true);
@@ -67,7 +67,7 @@ final class TimeoutLocker
             }
             $channel->pop($remaining);
             if ($channel->isTimeout()) {
-                static::takeOver($key, $channel);
+                self::takeOver($key, $channel);
                 return false;
             }
             // The holder unlocked (channel closed): race for the fresh lock
@@ -77,9 +77,9 @@ final class TimeoutLocker
 
     public static function unlock(string $key): void
     {
-        if (isset(static::$channels[$key])) {
-            $channel = static::$channels[$key];
-            static::$channels[$key] = null;
+        if (isset(self::$channels[$key])) {
+            $channel = self::$channels[$key];
+            self::$channels[$key] = null;
             $channel->close();
         }
     }
@@ -91,7 +91,7 @@ final class TimeoutLocker
      */
     private static function takeOver(string $key, Channel $channel): void
     {
-        static::$channels[$key] = null;
+        self::$channels[$key] = null;
         $channel->close();
     }
 }

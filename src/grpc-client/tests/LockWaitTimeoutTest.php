@@ -82,17 +82,6 @@ class LockWaitTimeoutTest extends TestCase
         parent::tearDown();
     }
 
-    public static function malformedLockWaitTimeouts(): iterable
-    {
-        yield 'non-numeric string' => ['fast', "'fast'"];
-        yield 'empty string' => ['', "''"];
-        yield 'zero' => [0, '0'];
-        yield 'negative int' => [-1, '-1'];
-        yield 'zero float' => [0.0, '0.0'];
-        yield 'negative float' => [-0.5, '-0.5'];
-        yield 'boolean' => [true, 'true'];
-    }
-
     #[DataProvider('malformedLockWaitTimeouts')]
     public function testMalformedLockWaitTimeoutIsRejectedAtConstruction(mixed $value, string $expectedEcho)
     {
@@ -103,6 +92,17 @@ class LockWaitTimeoutTest extends TestCase
             $this->assertStringContainsString('lock_wait_timeout', $exception->getMessage());
             $this->assertStringContainsString($expectedEcho, $exception->getMessage(), 'the bad value must be echoed back');
         }
+    }
+
+    public static function malformedLockWaitTimeouts(): iterable
+    {
+        yield 'non-numeric string' => ['fast', "'fast'"];
+        yield 'empty string' => ['', "''"];
+        yield 'zero' => [0, '0'];
+        yield 'negative int' => [-1, '-1'];
+        yield 'zero float' => [0.0, '0.0'];
+        yield 'negative float' => [-0.5, '-0.5'];
+        yield 'boolean' => [true, 'true'];
     }
 
     public function testKilledInitLockHolderSurfacesClearErrorAndRetrySucceeds()
@@ -254,7 +254,7 @@ class LockWaitTimeoutTest extends TestCase
      * instance is kept referenced for the whole process (see
      * $clientsKeptAlive).
      */
-    private function makeClient(bool $parkInStart, string $hostname, int|float|string $lockWaitTimeout = self::LOCK_WAIT_TIMEOUT, ?Channel $entered = null): HiClient
+    private function makeClient(bool $parkInStart, string $hostname, float|int|string $lockWaitTimeout = self::LOCK_WAIT_TIMEOUT, ?Channel $entered = null): HiClient
     {
         $client = new HiClient($hostname, [
             'client' => new ParkableGrpcClient($entered ?? new Channel(8), $parkInStart),
