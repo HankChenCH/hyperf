@@ -206,8 +206,8 @@ class GrpcClient
 
     /**
      * Whether the connection is inside the death-to-rebuilt window:
-     * declared dead by the keepalive probe with its rebuild not finished
-     * yet.
+     * declared dead by the keepalive liveness check with its rebuild not
+     * finished yet.
      */
     public function isRebuilding(): bool
     {

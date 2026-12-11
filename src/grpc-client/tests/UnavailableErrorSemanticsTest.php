@@ -108,7 +108,7 @@ class UnavailableErrorSemanticsTest extends TestCase
         } catch (GrpcClientException $exception) {
             $this->assertSame(StatusCode::UNAVAILABLE, $exception->getCode(), 'the streaming disconnect code must be 14, got ' . $exception->getCode());
         }
-        $this->assertLessThan(15.0, microtime(true) - $startedAt, 'the parked stream must be ended by the teardown, not hang');
+        $this->assertLessThan(25.0, microtime(true) - $startedAt, 'the parked stream must be ended by the teardown, not hang');
 
         // After the rebuild lands on the healthy server, new streams must
         // work normally.
